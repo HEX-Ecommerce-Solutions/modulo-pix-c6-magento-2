@@ -1,93 +1,111 @@
-# HEX_C6Pix — PIX do C6 Bank para Magento 2
+# PIX C6 para Magento 2 — cobrança Pix com QR Code no checkout
 
-| | |
-| --- | --- |
-| Módulo | `HEX_C6Pix` |
-| Versão | 1.1.0 |
-| Compatibilidade | Magento Open Source / Adobe Commerce 2.4.x |
-| PHP | 7.4 ou superior |
-| Licença | Comercial, proprietária |
+> Este repositório é documentação do módulo comercial `HEX_C6Pix`, versão 1.1.2, revisada em 13/12/2026. O código não é publicado aqui; a instalação é feita pelo pacote entregue ao cliente.
 
-Método de pagamento PIX para o checkout do Magento 2 usando a API BaaS do C6 Bank. O QR Code e o código copia-e-cola são gerados no momento em que o pedido é criado, e o status é conciliado automaticamente, sem intervenção no painel.
+`versão 1.1.2` · `Magento 2.4.x` · `PHP 7.4+` · `licença proprietária`
+
+## O problema
+
+Loja sem Pix no checkout perde o cliente que quer pagar por transferência instantânea: ele escolhe boleto, que compensa em dia útil, ou fecha a compra em outro lugar. E quando a loja recebe Pix por chave estática, o valor não fica amarrado ao pedido, e a conciliação passa a ser conferência manual de extrato bancário contra pedido em aberto.
 
 ## O que o módulo faz
 
-- Adiciona o método de pagamento `c6pix` ao checkout, com o título padrão "Pagar com PIX - C6 Bank".
-- Gera o QR Code e o código copia-e-cola no ato da criação do pedido.
-- Mostra o QR Code na página de sucesso do checkout, no e-mail e na visualização do pedido no painel.
-- Concilia o pagamento por cron, consultando a API do banco.
-- Fatura o pedido automaticamente quando o pagamento é confirmado.
-- Estorna pela nota de crédito do pedido, com chamada de devolução ao banco.
-- Suporta múltiplas lojas, com credenciais por escopo.
-- Restringe o método por país e por loja, pelas opções padrão do Magento.
+- Cria uma cobrança Pix por pedido na API do C6 Bank, com valor, identificador e vencimento próprios.
+- Mostra o QR Code e o código Pix Copia e Cola na página de sucesso e no detalhe do pedido, no site e no admin.
+- Grava `txid`, código Pix e data de vencimento nas informações de pagamento do pedido.
+- Consulta o status de cada cobrança em aberto e, quando o Pix é pago, gera a fatura e notifica o cliente.
+- Cancela o pedido quando a cobrança expira ou é devolvida pelo banco.
 
-## Como o pagamento é confirmado
+## Como a confirmação acontece
 
-A confirmação é feita por cron, não por webhook. O job consulta o banco periodicamente e atualiza o pedido quando o PIX é pago. Isso significa que o intervalo entre o pagamento e o pedido faturar depende da frequência do cron da loja.
+Não existe aviso do banco para dentro da loja. A confirmação é por consulta periódica: a tarefa agendada `c6pix_status_update` roda a cada minuto, pergunta ao C6 o status de cada cobrança em aberto e, quando o pagamento aparece, cria a fatura, deixa o pedido em processamento e registra no histórico a mensagem "Pagamento aprovado. Fatura gerada e cliente notificado."
 
-O cron padrão do Magento roda a cada minuto. Loja com cron configurado em intervalo maior terá a confirmação proporcionalmente mais lenta.
+Se a confirmação falhar, o pedido continua pendente com a cobrança em aberto: o cliente que pagou fica sem fatura até a execução seguinte da tarefa. Se o agendador do servidor não estiver ativo, nenhum pedido é confirmado sozinho e a conferência passa a ser manual — é a primeira coisa a verificar quando um Pix pago não aparece no pedido.
 
-## Requisitos
+Nesta versão a tarefa foi corrigida: até a 1.1.1 a classe responsável estava declarada com grafia diferente da registrada no agendador e não era executada, o que impedia a confirmação automática.
 
-- Magento Open Source ou Adobe Commerce 2.4.x
-- PHP 7.4 ou superior
-- Conta habilitada na API BaaS do C6 Bank, com `client_id`, `client_secret` e chave PIX
-- Certificado e chave do banco, nos formatos CRT e KEY
-- Cron do Magento em execução
+## Compatibilidade
+
+| Item | Situação |
+| --- | --- |
+| Magento | 2.4.x (usado em instalações 2.4.6-p10 e 2.4.6-p11) |
+| PHP | 7.4 ou superior, conforme declarado no `composer.json` |
+| Dependência externa | `endroid/qr-code ^4.6` |
+| Módulos exigidos | Magento_Checkout, Magento_Store, Magento_Catalog |
+| Interface de checkout | Luma e Knockout; a página de sucesso e o detalhe do pedido são templates do módulo |
+| Hyvä | não verificado |
+| Múltiplas lojas | não verificado |
+| Pedido por cotação ou B2B | fora do escopo |
+| Estorno automático pelo admin | não; veja a seção Estorno |
 
 ## Instalação
 
-O módulo é distribuído como pacote fechado, em ZIP. A instalação é manual:
-
-1. Descompacte o conteúdo em `app/code/HEX/C6Pix/`.
-2. Execute, na raiz da instalação:
-
-```
-php bin/magento module:enable HEX_C6Pix
-php bin/magento setup:upgrade
-php bin/magento setup:di:compile
-php bin/magento setup:static-content:deploy -f
-php bin/magento cache:flush
-```
-
-3. Em modo produção, gere o conteúdo estático e reinicie o PHP-FPM antes de liberar a loja.
+1. Enviar o pacote para o servidor e extrair em `app/code/HEX/C6Pix`.
+2. `php bin/magento module:enable HEX_C6Pix`
+3. `php bin/magento setup:upgrade`
+4. `php bin/magento setup:di:compile`
+5. `php bin/magento setup:static-content:deploy -f` quando o tema estiver em produção.
+6. `php bin/magento cache:flush`
 
 ## Configuração
 
-Painel em Lojas → Configuração → Vendas → Métodos de pagamento → C6 Bank PIX - HEX Ecommerce.
+Caminho no admin: Lojas → Configuração → Vendas → Métodos de pagamento → **C6 Bank PIX - HEX Ecommerce**.
 
-| Campo | O que é |
+| Campo | O que preencher |
 | --- | --- |
-| Enabled | Liga ou desliga o método no checkout |
-| Environment | Produção ou sandbox |
-| Title | Nome exibido ao cliente no checkout |
-| Client ID | Identificador da aplicação fornecido pelo banco |
-| Client Secret | Segredo da aplicação fornecido pelo banco |
-| Chave PIX | Chave PIX que recebe os pagamentos |
-| Arquivo KEY | Chave privada do certificado, em formato PEM |
-| Arquivo CRT | Certificado público, em formato PEM |
-| Identificação da loja | Texto que aparece na cobrança |
-| Deadline for payment | Validade da cobrança PIX |
-| Specific Country | Restringe o método aos países selecionados |
-| Sort Order | Posição do método entre os demais |
+| Enabled | Ativa o método no checkout. Vem ligado por padrão. |
+| Environment | Sandbox ou produção. Define a qual API o módulo se conecta. |
+| Title | Nome do método exibido ao cliente. Padrão: Pagar com PIX - C6 Bank. |
+| client_id | Identificador da aplicação fornecido pelo C6 Bank. |
+| client_secret | Segredo da aplicação. Fica oculto no admin a partir desta versão. |
+| Chave PIX | Chave Pix da conta que recebe os pagamentos. |
+| Arquivo KEY | Certificado, no formato `.key`, enviado pelo banco. |
+| Arquivo CRT | Certificado, no formato `.crt`, enviado pelo banco. |
+| Identificação da loja | Texto que aparece na fatura do cliente depois do nome da loja. Limite de 200 caracteres. |
+| Deadline for payment | Vencimento da cobrança: 15 minutos, 30 minutos (recomendado), 1 hora, 12 horas ou 24 horas. |
+| Payment from Applicable Countries | Se o método vale para todos os países ou só para os selecionados. |
+| Sort Order | Posição do método na lista de pagamento. Padrão 10. |
 
-Os arquivos de certificado são enviados pelo próprio painel. O módulo grava em diretório protegido, fora do acesso público.
+Os arquivos KEY e CRT são enviados pelo próprio admin e ficam fora da pasta pública do site.
+
+## Erros e mensagens
+
+| Mensagem | Significado | O que fazer |
+| --- | --- | --- |
+| `Erro de conexão.` | O checkout não conseguiu falar com a API do C6 Bank. | Conferir saída de rede do servidor, credenciais e ambiente selecionado. |
+| `Falha a Criar Cobranca imediata: <resposta>` | A API recusou a criação da cobrança. | A resposta do banco vem na própria mensagem e indica o campo recusado. Conferir chave Pix, certificados e valor. |
+| `Falha ao Consultar Cobranca imediata: <resposta>` | A consulta de status foi recusada. | Afeta a confirmação: enquanto durar, o pedido não sai de pendente. Conferir certificado e ambiente. |
+| Pedido pendente com Pix pago | A cobrança foi paga no banco e a loja não soube. | Verificar se o agendador do servidor executa `c6pix_status_update` e se o log do módulo registra a consulta. |
+
+O módulo grava o próprio log em `var/log/c6pix.log`, com os dados enviados e recebidos de cada chamada, útil para levar ao suporte do banco.
 
 ## Estorno
 
-O estorno é feito pela nota de crédito do pedido. O módulo envia a devolução ao banco e registra o retorno no histórico do pedido. Devolução parcial é suportada até o valor total pago.
+O método de pagamento não tem estorno pelo botão do pedido. A devolução é pedida pelo credit memo: ao gerar a nota de crédito, o módulo envia a devolução da cobrança ao C6 Bank. Devolução parcial não é suportada, e o estorno depende de a cobrança estar paga no banco.
 
-## Solução de problemas
+## Perguntas frequentes
 
-| Sintoma | Causa provável | Correção |
-| --- | --- | --- |
-| QR Code não aparece no checkout | Credenciais inválidas ou ambiente errado | Conferir Client ID, Client Secret e Environment |
-| Pedido não fatura depois do pagamento | Cron parado ou intervalo longo | Conferir o cron do Magento e o job de conciliação |
-| Erro de certificado na chamada ao banco | CRT ou KEY no formato errado | Reenviar os arquivos em PEM |
-| Método não aparece no checkout | Método desabilitado ou país não permitido | Conferir Enabled e Specific Country |
+**O pedido ficou pendente, mas o cliente pagou. O que houve?**
+A confirmação depende da consulta periódica. Verifique se o agendador do servidor está ativo e se `c6pix_status_update` aparece nas tarefas agendadas; depois confira o status da cobrança no extrato do banco.
 
-## Licença e suporte
+**A cobrança pode ser paga depois de o pedido ser cancelado?**
+O pedido é cancelado quando a cobrança expira ou é devolvida pelo banco. Pix feito depois do vencimento não é conciliado automaticamente: deve ser tratado como pagamento avulso e devolvido ou reaproveitado em novo pedido.
 
-Módulo proprietário, distribuído sob licença comercial. O código não é público e não pode ser redistribuído. Suporte e atualizações por 12 meses a contar da compra, salvo condição diversa em contrato.
+**Preciso liberar alguma porta ou endereço no firewall?**
+Sim. O servidor precisa de saída HTTPS para a API do C6 Bank, em produção e em homologação.
 
-Contato: contato@hexcommerce.com.br
+**Funciona com mais de uma loja no mesmo Magento?**
+Não verificado. A configuração é por escopo padrão do Magento, mas o cenário não foi homologado.
+
+**O módulo guarda o código Pix do pedido?**
+Sim. O código Copia e Cola e o identificador da cobrança ficam nas informações de pagamento do pedido, e continuam disponíveis no detalhe do pedido depois do checkout.
+
+## Licença, suporte e onde comprar
+
+Módulo comercial, com licença proprietária e suporte por 12 meses a partir da compra. Instalação, configuração e contratação: contato@hexcommerce.com.br. Falha de segurança tem canal e prazo próprios, descritos em `SECURITY.md`.
+
+## Arquivos deste repositório
+
+- `CHANGELOG.md` — o que mudou em cada versão.
+- `SECURITY.md` — como reportar falha de segurança.
+- `LICENSE.txt` — termos de uso.
